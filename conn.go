@@ -144,8 +144,9 @@ func (c *conn) readSequentially(ctx context.Context) bool {
 // operation stall the whole mount. RPC replies carry the request's XID, so
 // completing them out of order is legal.
 //
-// Each request body is read into memory before its handler starts, so the
-// loop can read the next request while earlier ones are still running.
+// Each request body is read into memory (by nextRequest) before its handler
+// starts, so the loop can read the next request while earlier ones are still
+// running.
 // Handlers run in handlers; the caller waits for them.
 func (c *conn) readConcurrently(ctx context.Context, handlers *sync.WaitGroup, limit int) bool {
 	sem := make(chan struct{}, limit)
@@ -155,11 +156,6 @@ func (c *conn) readConcurrently(ctx context.Context, handlers *sync.WaitGroup, l
 		if !ok {
 			return graceful
 		}
-		if err := w.bufferBody(); err != nil {
-			Log.Errorf("error reading request body: %v", err)
-			return false
-		}
-
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
@@ -197,6 +193,10 @@ func (c *conn) nextRequest(ctx context.Context, bio *bufio.Reader) (w *response,
 		// A clean close, or a request that can't be framed: either way
 		// nothing more can be read from this connection.
 		return nil, false, err == io.EOF || c.Server.inShutdown.Load()
+	}
+	if err := w.bufferBody(); err != nil {
+		Log.Errorf("error reading request body: %v", err)
+		return nil, false, false
 	}
 	Log.Tracef("request: %v", w.req)
 	return w, true, false
@@ -412,23 +412,57 @@ func (w *response) Write(dat []byte) error {
 	return nil
 }
 
-// bufferBody reads the rest of the request frame into memory, so the
-// connection can go on to read the next request while this one is handled.
-// The handler sees the same io.LimitedReader as before.
+// bufferBody reads the rest of the request frame into memory, so handlers
+// decode from bytes that have actually arrived rather than from the socket,
+// and (with concurrent handlers) the connection can go on to read the next
+// request while this one is handled. The buffer grows as data is received:
+// the length the record marker claims is never allocated up front, so a
+// client that declares a large record and then stalls holds only what it
+// sent. The handler sees an io.LimitedReader, so xdrRead and xdrReadOpaque
+// can bound decoded lengths by the bytes that remain.
 func (w *response) bufferBody() error {
 	lr, ok := w.req.Body.(*io.LimitedReader)
 	if !ok {
 		return io.ErrUnexpectedEOF
 	}
-	var buf []byte
-	if lr.N > 0 {
-		buf = make([]byte, lr.N)
-	}
-	if _, err := io.ReadFull(lr, buf); err != nil {
+	want := lr.N
+	buf, err := io.ReadAll(lr)
+	if err != nil {
 		return err
+	}
+	if int64(len(buf)) != want {
+		return io.ErrUnexpectedEOF
 	}
 	w.req.Body = &io.LimitedReader{R: bytes.NewReader(buf), N: int64(len(buf))}
 	return nil
+}
+
+// bodyLimit is the most bytes any single variable-length XDR item read from r
+// can hold: what remains of the request record. Bounding decoded lengths by
+// it keeps a malformed length (say 0xffffffff) from making the decoder
+// allocate memory the request cannot fill, or panic on 32-bit platforms.
+func bodyLimit(r io.Reader) uint {
+	if lr, ok := r.(*io.LimitedReader); ok {
+		// UnmarshalLimited treats 0 as unlimited; 1 still refuses any
+		// non-empty item, which could not be read anyway.
+		return uint(max(lr.N, 1))
+	}
+	return maxRequestFragmentBytes
+}
+
+// xdrRead decodes v from a request body like xdr.Read, but refuses any
+// variable-length item longer than the rest of the request.
+func xdrRead(r io.Reader, v interface{}) error {
+	_, err := xdr2.UnmarshalLimited(r, v, bodyLimit(r))
+	return err
+}
+
+// xdrReadOpaque reads variable-length opaque data from a request body like
+// xdr.ReadOpaque, but refuses lengths longer than the rest of the request,
+// reads the data in full, and consumes its padding.
+func xdrReadOpaque(r io.Reader) ([]byte, error) {
+	buf, _, err := xdr2.NewDecoderLimited(r, bodyLimit(r)).DecodeOpaque()
+	return buf, err
 }
 
 // drain reads the rest of the request frame if not consumed by the handler.

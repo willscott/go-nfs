@@ -28,7 +28,7 @@ const MaxRead = 1 << 24
 func onRead(ctx context.Context, w *response, userHandle Handler) error {
 	w.errorFmt = opAttrErrorFormatter
 	var obj nfsReadArgs
-	err := xdr.Read(w.req.Body, &obj)
+	err := xdrRead(w.req.Body, &obj)
 	if err != nil {
 		return &NFSStatusError{NFSStatusInval, err}
 	}
