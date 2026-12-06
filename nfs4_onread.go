@@ -1,7 +1,6 @@
 package nfs
 
 import (
-	"errors"
 	"io"
 )
 
@@ -28,8 +27,11 @@ func nfs4OnRead(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	if status := c.w.Server.nfs4State().checkIO(req.StateID); status != nfs4OK {
 		return status
 	}
-	if req.Count > nfs4MaxRead {
-		req.Count = nfs4MaxRead
+	// The reported size only hints at where the file ends; readUpTo grows its
+	// buffer as data arrives so a small READ of a small file stays small.
+	info, err := current.fs.Stat(current.fullPath())
+	if err != nil {
+		return nfs4StatusFromErr(err)
 	}
 	file, err := current.fs.Open(current.fullPath())
 	if err != nil {
@@ -37,16 +39,9 @@ func nfs4OnRead(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	}
 	defer func() { _ = file.Close() }()
 
-	data := make([]byte, req.Count)
-	n, err := file.ReadAt(data, int64(req.Offset))
-	if err != nil && !errors.Is(err, io.EOF) {
+	data, eof, err := readUpTo(file, req.Offset, min(uint64(req.Count), nfs4MaxRead), info.Size())
+	if err != nil {
 		return nfs4StatusFromErr(err)
 	}
-	eof := errors.Is(err, io.EOF)
-	if !eof {
-		if info, statErr := current.fs.Stat(current.fullPath()); statErr == nil {
-			eof = int64(req.Offset)+int64(n) >= info.Size()
-		}
-	}
-	return nfs4Encode(res, nfs4ReadRes{EOF: eof, Data: data[:n]})
+	return nfs4Encode(res, nfs4ReadRes{EOF: eof, Data: data})
 }

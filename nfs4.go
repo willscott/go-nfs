@@ -33,6 +33,13 @@ const (
 	// other than WRITE data, so a malformed length cannot make the decoder
 	// allocate much memory.
 	nfs4ArgLimit = 64 << 10
+
+	// nfs4MaxOps bounds the operations in one COMPOUND, and nfs4MaxReply the
+	// bytes of results it may build up before they are sent. Past either,
+	// the compound stops with NFS4ERR_RESOURCE (RFC 7530 section 15.2), so
+	// a small request cannot make the server hold an outsized reply.
+	nfs4MaxOps   = 128
+	nfs4MaxReply = 2*MaxRead + 64<<10 // two full READs, plus headroom
 )
 
 type nfs4Status uint32
@@ -230,6 +237,7 @@ func nfs4OnCompound(ctx context.Context, w *response, userHandle Handler) error 
 
 	c := &nfs4Compound{ctx: ctx, w: w, handler: userHandle}
 	var results []nfs4Result
+	var replyBytes int
 	status := nfs4OK
 	for i := uint32(0); i < opCount && status == nfs4OK; i++ {
 		opNum, err := xdr.ReadUint32(w.req.Body)
@@ -243,10 +251,20 @@ func nfs4OnCompound(ctx context.Context, w *response, userHandle Handler) error 
 		if !ok {
 			op, handler = nfs4OpIllegal, nfs4OnIllegal
 		}
+		if i >= nfs4MaxOps {
+			results = append(results, nfs4Result{op: op, status: nfs4ErrResource})
+			status = nfs4ErrResource
+			break
+		}
 		var body bytes.Buffer
 		status = handler(c, w.req.Body, &body)
 		if status != nfs4OK {
 			Log.Debugf("nfs4 op %d returned status %d", op, status)
+		}
+		if replyBytes += body.Len(); replyBytes > nfs4MaxReply {
+			results = append(results, nfs4Result{op: op, status: nfs4ErrResource})
+			status = nfs4ErrResource
+			break
 		}
 		results = append(results, nfs4Result{op: op, status: status, body: body.Bytes()})
 	}
@@ -277,9 +295,10 @@ func nfs4OnIllegal(*nfs4Compound, io.Reader, io.Writer) nfs4Status {
 }
 
 // xdrReadLimited decodes v like xdr.Read, but refuses any variable-length item
-// longer than limit instead of allocating whatever length a request claims.
+// longer than limit, or than the rest of the request, instead of allocating
+// whatever length a request claims.
 func xdrReadLimited(r io.Reader, v interface{}, limit uint) error {
-	_, err := xdr2.UnmarshalLimited(r, v, limit)
+	_, err := xdr2.UnmarshalLimited(r, v, min(limit, bodyLimit(r)))
 	return err
 }
 

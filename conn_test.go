@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"testing"
 
 	xdr2 "github.com/rasky/go-xdr/xdr2"
@@ -103,5 +104,54 @@ func BenchmarkReadRequestHeaderOversizedAuth(b *testing.B) {
 		if err == nil {
 			b.Fatal("accepted an oversized authentication body")
 		}
+	}
+}
+
+func TestRequestBodyDecodeBoundedByRecord(t *testing.T) {
+	// A MOUNT call whose dirpath claims 0xffffffff bytes in a 4-byte body.
+	// Decoding must fail rather than allocate (or, on 32-bit, panic in
+	// makeslice) for the claimed length.
+	body := &io.LimitedReader{R: bytes.NewReader([]byte{0xff, 0xff, 0xff, 0xff}), N: 4}
+	w := &response{req: &request{Body: body}, writer: &bytes.Buffer{}}
+	err := onMount(context.Background(), w, nil)
+	var decodeErr *xdr2.UnmarshalError
+	if !errors.As(err, &decodeErr) || decodeErr.ErrorCode != xdr2.ErrOverflow {
+		t.Fatalf("got %v, want a length overflow error", err)
+	}
+
+	// The same bound applies to reflective decoding.
+	var name struct{ Name string }
+	body = &io.LimitedReader{R: bytes.NewReader([]byte{0, 0, 0, 9, 'a', 'b', 'c', 'd'}), N: 8}
+	if err := xdrRead(body, &name); !errors.As(err, &decodeErr) || decodeErr.ErrorCode != xdr2.ErrOverflow {
+		t.Fatalf("got %v, want a length overflow error", err)
+	}
+
+	// Well-formed opaque data still decodes, padding included.
+	data := []byte{0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o', 0, 0, 0, 0, 0, 0, 7}
+	body = &io.LimitedReader{R: bytes.NewReader(data), N: int64(len(data))}
+	got, err := xdrReadOpaque(body)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if next, err := xdr.ReadUint32(body); err != nil || next != 7 {
+		t.Fatalf("padding not consumed: got %d, %v", next, err)
+	}
+}
+
+func TestBufferBodyAllocatesOnlyWhatArrives(t *testing.T) {
+	// A record claiming the maximum length whose sender stops after 100
+	// bytes must not cost a maxRequestFragmentBytes allocation.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	w := &response{req: &request{Body: &io.LimitedReader{
+		R: bytes.NewReader(make([]byte, 100)),
+		N: maxRequestFragmentBytes,
+	}}}
+	if err := w.bufferBody(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
+	}
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<10 {
+		t.Fatalf("allocated %d bytes for a 100-byte partial body", allocated)
 	}
 }
