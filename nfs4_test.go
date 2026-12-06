@@ -265,6 +265,46 @@ func TestNFSv4OpenStateIDGenerations(t *testing.T) {
 	}
 }
 
+func TestNFSv4CloseWithOldStateIDKeepsOpen(t *testing.T) {
+	srv, handler, _ := newNFS4TestServer(t)
+	client := nfs4TestCompoundClient(t, srv, handler, "c")
+	unchecked := &nfs4CreateHow{Mode: nfs4CreateUnchecked}
+
+	var ids []nfs4StateID
+	for i := 0; i < 2; i++ {
+		status, resp := nfs4RunCompound(t, srv, handler,
+			nfs4TestOp{nfs4OpPutRootFH, nil},
+			nfs4OpenFile(client, "f", "alice", unchecked),
+		)
+		if status != nfs4OK {
+			t.Fatalf("OPEN: status = %d", status)
+		}
+		nfs4ExpectOp(t, resp, nfs4OpPutRootFH, nfs4OK, nil)
+		var res nfs4OpenRes
+		nfs4ExpectOp(t, resp, nfs4OpOpen, nfs4OK, &res)
+		ids = append(ids, res.StateID)
+	}
+
+	closeWith := func(seqid uint32, id nfs4StateID) nfs4Status {
+		status, _ := nfs4RunCompound(t, srv, handler,
+			nfs4TestOp{nfs4OpPutRootFH, nil},
+			nfs4TestOp{nfs4OpClose, nfs4CloseArgs{Seqid: seqid, StateID: id}},
+		)
+		return status
+	}
+	if status := closeWith(3, ids[0]); status != nfs4ErrOldStateID {
+		t.Fatalf("CLOSE with the old stateid: status = %d, want OLD_STATEID (%d)", status, nfs4ErrOldStateID)
+	}
+	future := ids[1]
+	future.Seqid++
+	if status := closeWith(3, future); status != nfs4ErrBadStateID {
+		t.Fatalf("CLOSE with a future stateid: status = %d, want BAD_STATEID", status)
+	}
+	if status := closeWith(3, ids[1]); status != nfs4OK {
+		t.Fatalf("CLOSE with the current stateid: status = %d, want OK", status)
+	}
+}
+
 func TestNFSv4ExclusiveCreateActsGuarded(t *testing.T) {
 	srv, handler, fs := newNFS4TestServer(t)
 	client := nfs4TestCompoundClient(t, srv, handler, "c")

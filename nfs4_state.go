@@ -413,10 +413,31 @@ func (sm *nfs4StateManager) findLocked(kind nfs4StateKind, id nfs4StateID) (*nfs
 	return st, nfs4OK
 }
 
+// findCurrentLocked is findLocked for the operations that change a state
+// (CLOSE, OPEN_DOWNGRADE, OPEN_CONFIRM, LOCK, LOCKU): the presented seqid
+// must be the state's current one (RFC 7530 section 9.1.4.4). An earlier
+// seqid is NFS4ERR_OLD_STATEID and a later one NFS4ERR_BAD_STATEID. A seqid
+// of zero matches any, as that section's rules only apply to a non-zero
+// seqid. Seqids wrap around (section 9.1.3), so "earlier" and "later" are
+// judged by the signed distance to the current one.
+func (sm *nfs4StateManager) findCurrentLocked(kind nfs4StateKind, id nfs4StateID) (*nfs4State, nfs4Status) {
+	st, status := sm.findLocked(kind, id)
+	if status != nfs4OK {
+		return nil, status
+	}
+	if id.Seqid != 0 && id.Seqid != st.id.Seqid {
+		if int32(id.Seqid-st.id.Seqid) > 0 {
+			return nil, nfs4ErrBadStateID
+		}
+		return nil, nfs4ErrOldStateID
+	}
+	return st, nfs4OK
+}
+
 // findLockLocked returns the lock state a presented stateid names, if it is
 // for path: the locker knows the ranges by path.
 func (sm *nfs4StateManager) findLockLocked(id nfs4StateID, path string) (*nfs4State, nfs4Status) {
-	st, status := sm.findLocked(nfs4LockState, id)
+	st, status := sm.findCurrentLocked(nfs4LockState, id)
 	if status == nfs4OK && st.path != path {
 		return nil, nfs4ErrBadStateID
 	}
@@ -440,8 +461,13 @@ func (sm *nfs4StateManager) checkIO(id nfs4StateID) nfs4Status {
 }
 
 // advance moves a state to its next generation and returns its stateid.
+// Past the largest seqid it wraps to 1, as zero is reserved (RFC 7530
+// section 9.1.3).
 func (st *nfs4State) advance() nfs4StateID {
 	st.id.Seqid++
+	if st.id.Seqid == 0 {
+		st.id.Seqid = 1
+	}
 	return st.id
 }
 
@@ -469,7 +495,7 @@ func (sm *nfs4StateManager) open(owner nfs4Owner, path string) (nfs4StateID, nfs
 func (sm *nfs4StateManager) updateOpen(id nfs4StateID) (nfs4StateID, nfs4Status) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	st, status := sm.findLocked(nfs4OpenState, id)
+	st, status := sm.findCurrentLocked(nfs4OpenState, id)
 	if status != nfs4OK {
 		return nfs4StateID{}, status
 	}
@@ -480,7 +506,7 @@ func (sm *nfs4StateManager) updateOpen(id nfs4StateID) (nfs4StateID, nfs4Status)
 func (sm *nfs4StateManager) close(id nfs4StateID) (nfs4StateID, nfs4Status) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	st, status := sm.findLocked(nfs4OpenState, id)
+	st, status := sm.findCurrentLocked(nfs4OpenState, id)
 	if status != nfs4OK {
 		return nfs4StateID{}, status
 	}
@@ -494,7 +520,7 @@ func (sm *nfs4StateManager) close(id nfs4StateID) (nfs4StateID, nfs4Status) {
 func (sm *nfs4StateManager) lock(open nfs4StateID, owner nfs4Owner, path string, r LockRange) (nfs4StateID, *nfs4LockDenied, nfs4Status) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-	st, status := sm.findLocked(nfs4OpenState, open)
+	st, status := sm.findCurrentLocked(nfs4OpenState, open)
 	if status != nfs4OK {
 		return nfs4StateID{}, nil, status
 	}

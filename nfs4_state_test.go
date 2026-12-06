@@ -265,16 +265,17 @@ func TestOpenStateGenerations(t *testing.T) {
 	if first.Seqid != 1 {
 		t.Fatalf("first open seqid = %d, want 1", first.Seqid)
 	}
-	if again := nfs4TestOpen(t, sm, owner, "/f"); again.Other != first.Other || again.Seqid != 2 {
+	again := nfs4TestOpen(t, sm, owner, "/f")
+	if again.Other != first.Other || again.Seqid != 2 {
 		t.Fatalf("second open = %+v, want the same state at seqid 2", again)
 	}
 	// The same bytes as a lock owner name a different owner.
-	lock, _, _ := sm.lock(first, owner, "/f", mustRange(t, 0, 1, nfs4WriteLT))
-	if lock.Other == first.Other {
+	lock, _, status := sm.lock(again, owner, "/f", mustRange(t, 0, 1, nfs4WriteLT))
+	if status != nfs4OK || lock.Other == first.Other {
 		t.Fatal("open and lock state must have different stateids")
 	}
 
-	down, status := sm.updateOpen(first)
+	down, status := sm.updateOpen(again)
 	if status != nfs4OK || down.Other != first.Other || down.Seqid != 3 {
 		t.Fatalf("downgrade = %+v, %d; want seqid 3", down, status)
 	}
@@ -556,5 +557,90 @@ func TestDeniedOwnerMapping(t *testing.T) {
 	}
 	if got := nfs4DeniedOwner(LockOwner{Client: "nfs4/not-hex", Owner: "o"}); got != (nfs4Owner{Owner: "nfs4/not-hex/o"}) {
 		t.Fatalf("malformed NFSv4 client = %+v, want descriptive owner", got)
+	}
+}
+
+func TestOldStateIDSeqidIsRejected(t *testing.T) {
+	locker := &fakeLocker{}
+	sm := newNFS4StateManager(locker)
+	owner := nfs4Owner{ClientID: nfs4TestClient(t, sm, "c"), Owner: "o"}
+	r := mustRange(t, 0, 10, nfs4WriteLT)
+
+	first := nfs4TestOpen(t, sm, owner, "/f")
+	second := nfs4TestOpen(t, sm, owner, "/f")
+
+	// A CLOSE that raced with the second OPEN carries the older seqid and
+	// must not drop the open the client has just been given.
+	if _, status := sm.close(first); status != nfs4ErrOldStateID {
+		t.Fatalf("close with an old seqid: status = %d, want OLD_STATEID", status)
+	}
+	future := second
+	future.Seqid++
+	if _, status := sm.close(future); status != nfs4ErrBadStateID {
+		t.Fatalf("close with a future seqid: status = %d, want BAD_STATEID", status)
+	}
+	if _, status := sm.updateOpen(first); status != nfs4ErrOldStateID {
+		t.Fatalf("downgrade with an old seqid: status = %d, want OLD_STATEID", status)
+	}
+	if _, _, status := sm.lock(first, owner, "/f", r); status != nfs4ErrOldStateID {
+		t.Fatalf("new lock owner under an old open seqid: status = %d, want OLD_STATEID", status)
+	}
+	if len(locker.locks) != 0 {
+		t.Fatal("a rejected LOCK must not reach the locker")
+	}
+
+	lock1, _, status := sm.lock(second, owner, "/f", r)
+	if status != nfs4OK {
+		t.Fatalf("lock: status = %d", status)
+	}
+	lock2, _, status := sm.lockByStateID(lock1, "/f", mustRange(t, 20, 10, nfs4WriteLT))
+	if status != nfs4OK || lock2.Seqid != 2 {
+		t.Fatalf("lockByStateID = %+v, %d; want seqid 2", lock2, status)
+	}
+	if _, status := sm.unlock(lock1, "/f", r); status != nfs4ErrOldStateID {
+		t.Fatalf("unlock with an old seqid: status = %d, want OLD_STATEID", status)
+	}
+	if _, _, status := sm.lockByStateID(lock1, "/f", r); status != nfs4ErrOldStateID {
+		t.Fatalf("lockByStateID with an old seqid: status = %d, want OLD_STATEID", status)
+	}
+	if len(locker.unlocks) != 0 {
+		t.Fatal("a rejected LOCKU must not reach the locker")
+	}
+	if _, status := sm.unlock(lock2, "/f", r); status != nfs4OK {
+		t.Fatalf("unlock with the current seqid: status = %d", status)
+	}
+
+	// The rejected requests left the open usable.
+	if _, status := sm.close(second); status != nfs4OK {
+		t.Fatalf("close with the current seqid: status = %d", status)
+	}
+}
+
+func TestStateIDSeqidComparisonWraps(t *testing.T) {
+	sm := newNFS4StateManager(&fakeLocker{})
+	owner := nfs4Owner{ClientID: nfs4TestClient(t, sm, "c"), Owner: "o"}
+	id := nfs4TestOpen(t, sm, owner, "/f")
+
+	sm.mu.Lock()
+	st := sm.states[id.Other]
+	st.id.Seqid = 0xffffffff
+	sm.mu.Unlock()
+	stale := id
+	stale.Seqid = 0xfffffffe
+	if _, status := sm.updateOpen(stale); status != nfs4ErrOldStateID {
+		t.Fatalf("seqid just before the maximum: status = %d, want OLD_STATEID", status)
+	}
+	// After the counter wraps, the small seqid is the later one.
+	cur := id
+	cur.Seqid = 0xffffffff
+	next, status := sm.updateOpen(cur)
+	if status != nfs4OK {
+		t.Fatalf("update at the maximum seqid: status = %d", status)
+	}
+	if _, status := sm.updateOpen(cur); status != nfs4ErrOldStateID {
+		t.Fatalf("maximum seqid after wrap: status = %d, want OLD_STATEID", status)
+	}
+	if _, status := sm.updateOpen(next); status != nfs4OK {
+		t.Fatalf("seqid after wrap: status = %d", status)
 	}
 }
