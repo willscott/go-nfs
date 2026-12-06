@@ -65,6 +65,7 @@ const (
 	nfs4ErrMinorVersMismatch nfs4Status = 10021
 	nfs4ErrStaleClientID     nfs4Status = 10022
 	nfs4ErrStaleStateID      nfs4Status = 10023
+	nfs4ErrOldStateID        nfs4Status = 10024
 	nfs4ErrBadStateID        nfs4Status = 10025
 	nfs4ErrAttrNotSupp       nfs4Status = 10032
 	nfs4ErrNoGrace           nfs4Status = 10033
