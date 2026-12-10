@@ -2,7 +2,6 @@ package nfs_test
 
 import (
 	"io"
-	"net"
 	"testing"
 
 	nfs "github.com/willscott/go-nfs"
@@ -13,27 +12,6 @@ import (
 	rpc "github.com/willscott/go-nfs-client/nfs/rpc"
 	"github.com/willscott/go-nfs-client/nfs/xdr"
 )
-
-// readOpaque reads a variable-length opaque field and consumes the XDR
-// 4-byte alignment padding. The go-nfs-client xdr.ReadOpaque helper does not
-// consume the padding, which is fine for the last field of a body but breaks
-// multi-field reads.
-func readOpaque(r io.Reader) ([]byte, error) {
-	length, err := xdr.ReadUint32(r)
-	if err != nil {
-		return nil, err
-	}
-	buf := make([]byte, length)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return nil, err
-	}
-	if pad := (4 - int(length)%4) % 4; pad > 0 {
-		if _, err := io.CopyN(io.Discard, r, int64(pad)); err != nil {
-			return nil, err
-		}
-	}
-	return buf, nil
-}
 
 // readExportList reads the XDR-encoded reply body of a MOUNTPROC_EXPORT call
 // and returns a flat list of (dirpath, groups). See RFC 1813 §5.2.5.
@@ -91,17 +69,6 @@ func callExport(t *testing.T, addr string) []nfs.Export {
 		t.Fatal(err)
 	}
 	return readExportList(t, res)
-}
-
-func startTestServer(t *testing.T, h nfs.Handler) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "localhost:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() { _ = nfs.Serve(listener, h) }()
-	return listener.Addr().String()
 }
 
 func TestMountExportDefault(t *testing.T) {

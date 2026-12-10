@@ -15,6 +15,7 @@ func init() {
 	_ = RegisterVersionedMessageHandler(mountServiceID, 3, uint32(MountProcNull), onMountNull)
 	_ = RegisterVersionedMessageHandler(mountServiceID, 3, uint32(MountProcMount), onMount)
 	_ = RegisterVersionedMessageHandler(mountServiceID, 3, uint32(MountProcUmnt), onUMount)
+	_ = RegisterVersionedMessageHandler(mountServiceID, 3, uint32(MountProcUmntAll), onUMountAll)
 	_ = RegisterVersionedMessageHandler(mountServiceID, 3, uint32(MountProcExport), onExport)
 }
 
@@ -58,18 +59,10 @@ func onUMount(ctx context.Context, w *response, userHandle Handler) error {
 	return w.writeHeader(ResponseCodeSuccess)
 }
 
-// onExport implements MOUNTPROC_EXPORT (procedure 5) of the MOUNTv3 protocol,
-// returning the list of exports the server advertises. This is the call made
-// by `showmount -e` and many NFS storage-discovery probes (Hammerspace Anvil,
-// monitoring scripts, automounter discovery). Without it the dispatcher
-// writes no reply and the client times out.
-//
-// If userHandle implements ExportHandler, its Exports() method provides the
-// list; otherwise a single entry advertising "/" with no group restriction is
-// returned, which matches what a Handler effectively serves (the Mount RPC
-// hands out the same root handle regardless of the requested dirpath).
-//
-// See RFC 1813 section 5.2.5 for the wire format.
+func onUMountAll(ctx context.Context, w *response, userHandle Handler) error {
+	return w.writeHeader(ResponseCodeSuccess)
+}
+
 func onExport(ctx context.Context, w *response, userHandle Handler) error {
 	var exports []Export
 	if eh, ok := userHandle.(ExportHandler); ok {
