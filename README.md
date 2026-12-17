@@ -80,9 +80,11 @@ through specific mount options. e.g.
 * This server currently uses [billy](https://github.com/go-git/go-billy/) to
 provide a file system abstraction layer. There are some edges of the NFS protocol
 which do not translate to this abstraction.
-  * NFS expects access to an `inode` or equivalent unique identifier to reference
-  files in a file system. These are considered opaque identifiers here, which
-  means they will not work as expected in cases of hard linking.
+  * To support hard links over NFSv3 and NFSv4, return a value implementing
+  `nfs.Linker` from `Handler.Change` on a writable filesystem. `nfs.UnixChange`
+  already includes this method. See `example/osnfs` for a Unix implementation.
+  The default caching handler identifies files by path, so different names
+  for the same file can have different handles.
   * The billy abstraction layer does not extend to exposing `uid` and `gid`
   ownership of files. If ownership is important to your file system, you
   will need to ensure that the `os.FileInfo` meets additional constraints.

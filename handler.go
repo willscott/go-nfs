@@ -15,7 +15,7 @@ type Handler interface {
 	Mount(context.Context, net.Conn, MountRequest) (MountStatus, billy.Filesystem, []AuthFlavor)
 
 	// Change can return 'nil' if filesystem is read-only
-	// If the returned value can be cast to `UnixChange`, mknod and link RPCs will be available.
+	// Implement Linker to enable LINK, or UnixChange for MKNOD as well.
 	Change(billy.Filesystem) billy.Change
 
 	// Optional methods - generic helpers or trivial implementations can be sufficient depending on use case.
@@ -33,13 +33,20 @@ type Handler interface {
 	HandleLimit() int
 }
 
+// Linker is the optional hard link operation on the value returned by Change.
+// Both names are in the exported filesystem. Link must not follow the last
+// component of oldname or replace an existing newname.
+type Linker interface {
+	Link(oldname, newname string) error
+}
+
 // UnixChange extends the billy `Change` interface with support for special files.
 type UnixChange interface {
 	billy.Change
 	Mknod(path string, mode uint32, major uint32, minor uint32) error
 	Mkfifo(path string, mode uint32) error
 	Socket(path string) error
-	Link(path string, link string) error
+	Linker
 }
 
 // CachingHandler represents the optional caching work that a user may wish to over-ride with
