@@ -63,9 +63,10 @@ func onFSInfo(ctx context.Context, w *response, userHandle Handler) error {
 		Properties:  0,
 	}
 
-	// TODO: these aren't great indications of support, really.
-	if _, ok := fs.(billy.Symlink); ok {
+	if linkMax(userHandle, fs) > 1 {
 		res.Properties |= FSInfoPropertyLink
+	}
+	if _, ok := fs.(billy.Symlink); ok {
 		res.Properties |= FSInfoPropertySymlink
 	}
 	// TODO: if the nfs share spans multiple virtual mounts, may need
