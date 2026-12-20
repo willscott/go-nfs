@@ -71,6 +71,11 @@ var (
 	// nfs4SupportedAttrs lists the write-only time_access_set and
 	// time_modify_set too: clients only send the attributes a server
 	// says it supports.
+	//
+	// It leaves out hidden and system. They are file flags this server has
+	// nowhere to store, and a client that sees them supported sends them with
+	// CREATE or OPEN (macOS sends hidden with every new file), which then
+	// fails as NFS4ERR_ATTRNOTSUPP because they are not writable.
 	nfs4SupportedAttrs = nfs4BitmapOf(
 		nfs4AttrSupportedAttrs,
 		nfs4AttrType,
@@ -94,7 +99,6 @@ var (
 		nfs4AttrFilesAvail,
 		nfs4AttrFilesFree,
 		nfs4AttrFilesTotal,
-		nfs4AttrHidden,
 		nfs4AttrHomogeneous,
 		nfs4AttrMaxFileSize,
 		nfs4AttrMaxLink,
@@ -111,7 +115,6 @@ var (
 		nfs4AttrSpaceFree,
 		nfs4AttrSpaceTotal,
 		nfs4AttrSpaceUsed,
-		nfs4AttrSystem,
 		nfs4AttrTimeAccess,
 		nfs4AttrTimeAccessSet,
 		nfs4AttrTimeDelta,
@@ -209,7 +212,7 @@ func nfs4BuildAttrs(ctx context.Context, userHandle Handler, fh *nfs4FileHandle,
 		case nfs4AttrSize:
 			v = attr.Filesize
 		case nfs4AttrLinkSupport, nfs4AttrSymlinkSupport, nfs4AttrNamedAttr,
-			nfs4AttrCaseInsensitive, nfs4AttrHidden, nfs4AttrSystem:
+			nfs4AttrCaseInsensitive:
 			v = false
 		case nfs4AttrFSID:
 			v = nfs4FSID{Major: 0, Minor: 1}
