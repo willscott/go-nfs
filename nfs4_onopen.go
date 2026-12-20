@@ -3,6 +3,8 @@ package nfs
 import (
 	"io"
 	"os"
+
+	"github.com/go-git/go-billy/v5"
 )
 
 const (
@@ -57,6 +59,12 @@ type nfs4OpenRes struct {
 	RFlags     uint32
 	AttrSet    nfs4Bitmap
 	Delegation uint32
+}
+
+func closeIfHeld(f billy.File) {
+	if f != nil {
+		_ = f.Close()
+	}
 }
 
 func nfs4OnOpen(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
@@ -128,6 +136,9 @@ func nfs4OnOpen(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	childPath := parent.child(req.File)
 	fullPath := nfs4Join(parent.fs, childPath)
 	before := parent.changeID()
+	// An open for writing keeps the file it opens, so that its WRITEs do not
+	// depend on the file's mode later (see nfs4HeldFile).
+	var held billy.File
 	if req.OpenType == nfs4OpenCreate {
 		if req.How.Mode != nfs4CreateUnchecked {
 			if _, err := parent.fs.Lstat(fullPath); err == nil {
@@ -142,21 +153,35 @@ func nfs4OnOpen(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 		if err != nil {
 			return nfs4StatusFromErr(err)
 		}
-		if err := file.Close(); err != nil {
+		if req.ShareAccess&nfs4ShareAccessWrite != 0 {
+			held = file
+		} else if err := file.Close(); err != nil {
 			return nfs4StatusFromErr(err)
 		}
 		if err := createAttrs.attrs.Apply(c.handler.Change(parent.fs), parent.fs, fullPath); err != nil {
+			closeIfHeld(held)
 			return nfs4StatusFromErr(err)
 		}
-	} else if _, err := parent.fs.Lstat(fullPath); err != nil {
-		return nfs4StatusFromErr(err)
+	} else {
+		if _, err := parent.fs.Lstat(fullPath); err != nil {
+			return nfs4StatusFromErr(err)
+		}
+		if req.ShareAccess&nfs4ShareAccessWrite != 0 {
+			// As open(2): a file that is read-only is refused here.
+			file, err := parent.fs.OpenFile(fullPath, os.O_RDWR, 0)
+			if err != nil {
+				return nfs4StatusFromErr(err)
+			}
+			held = file
+		}
 	}
 	after := parent.changeID()
 
 	if status := c.setCurrent(parent.fs, childPath); status != nfs4OK {
+		closeIfHeld(held)
 		return status
 	}
-	id, status := sm.open(req.Owner, fullPath)
+	id, status := sm.openFile(req.Owner, fullPath, held)
 	if status != nfs4OK {
 		return status
 	}

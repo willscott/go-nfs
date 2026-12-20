@@ -1,6 +1,7 @@
 package nfs
 
 import (
+	"errors"
 	"io"
 	"os"
 )
@@ -35,6 +36,19 @@ func nfs4OnWrite(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	}
 	if status := c.w.Server.nfs4State().checkIO(req.StateID); status != nfs4OK {
 		return status
+	}
+	// The open that wrote the file's descriptor keeps it, whatever the file's
+	// mode is now.
+	if held := c.w.Server.nfs4State().heldFile(req.StateID); held != nil {
+		n, err := held.writeAt(req.Data, int64(req.Offset))
+		if errors.Is(err, os.ErrClosed) {
+			// The open ended while this WRITE ran.
+			return nfs4ErrBadStateID
+		}
+		if err != nil {
+			return nfs4StatusFromErr(err)
+		}
+		return nfs4Encode(res, nfs4WriteRes{Count: uint32(n), Committed: uint32(fileSync), Verf: c.w.Server.ID})
 	}
 	info, err := current.fs.Stat(current.fullPath())
 	if err != nil {

@@ -4,11 +4,15 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"io"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-git/go-billy/v5"
 )
 
 // NFSv4.0 state (RFC 7530 section 9): the open and lock stateids a client
@@ -80,6 +84,51 @@ type nfs4State struct {
 	owner nfs4Owner
 	path  string
 	id    nfs4StateID
+	// file is the descriptor an OPEN for writing keeps (open states only),
+	// released with the state.
+	file *nfs4HeldFile
+}
+
+// nfs4HeldFile is a file opened for writing, kept for the life of the open
+// that made it. Permissions are checked when a file is opened, as open(2)
+// does, so a WRITE through the open is not refused when the file has since
+// been made read-only. This is what lets a client create a file with mode
+// 0444 and write it afterwards, as git does for every object.
+type nfs4HeldFile struct {
+	mu     sync.RWMutex
+	file   billy.File
+	closed bool
+}
+
+// writeAt writes through the descriptor. A file that cannot WriteAt is
+// positioned with Seek, which needs the write to be exclusive.
+func (h *nfs4HeldFile) writeAt(p []byte, off int64) (int, error) {
+	if w, ok := h.file.(io.WriterAt); ok {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		if h.closed {
+			return 0, os.ErrClosed
+		}
+		return w.WriteAt(p, off)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return 0, os.ErrClosed
+	}
+	if _, err := h.file.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return h.file.Write(p)
+}
+
+func (h *nfs4HeldFile) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.closed {
+		h.closed = true
+		_ = h.file.Close()
+	}
 }
 
 // nfs4OwnerKey keeps open owners and lock owners apart: a client may use the
@@ -366,6 +415,10 @@ func (sm *nfs4StateManager) dropClientLocked(clientID uint64) {
 }
 
 func (sm *nfs4StateManager) dropStateLocked(st *nfs4State) {
+	if st.file != nil {
+		st.file.close()
+		st.file = nil
+	}
 	delete(sm.states, st.id.Other)
 	key := nfs4OwnerKey{st.kind, st.owner}
 	if files, ok := sm.byOwner[key]; ok {
@@ -481,12 +534,55 @@ func (sm *nfs4StateManager) checkClient(clientID uint64) nfs4Status {
 
 // open records an OPEN of path by owner.
 func (sm *nfs4StateManager) open(owner nfs4Owner, path string) (nfs4StateID, nfs4Status) {
+	return sm.openFile(owner, path, nil)
+}
+
+// openFile is open for an OPEN for writing, which passes the file it opened.
+// The state keeps it until the state ends, and takes it whatever the status:
+// on failure it is closed. Owners that open a file again share one state,
+// which keeps the descriptor it already has.
+func (sm *nfs4StateManager) openFile(owner nfs4Owner, path string, file billy.File) (nfs4StateID, nfs4Status) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	if status := sm.checkClientLocked(owner.ClientID); status != nfs4OK {
+		if file != nil {
+			_ = file.Close()
+		}
 		return nfs4StateID{}, status
 	}
-	return sm.ownerStateLocked(nfs4OpenState, owner, path).advance(), nfs4OK
+	st := sm.ownerStateLocked(nfs4OpenState, owner, path)
+	switch {
+	case file == nil:
+	case st.file == nil:
+		st.file = &nfs4HeldFile{file: file}
+	default:
+		_ = file.Close()
+	}
+	return st.advance(), nfs4OK
+}
+
+// heldFile returns the descriptor kept for the open a stateid names, or nil.
+// A lock stateid stands for its client's open of the same file.
+func (sm *nfs4StateManager) heldFile(id nfs4StateID) *nfs4HeldFile {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if binary.BigEndian.Uint32(id.Other[0:4]) != sm.boot {
+		return nil
+	}
+	st := sm.states[id.Other]
+	if st == nil {
+		return nil
+	}
+	if st.kind == nfs4OpenState {
+		return st.file
+	}
+	for _, open := range sm.states {
+		if open.kind == nfs4OpenState && open.file != nil &&
+			open.owner.ClientID == st.owner.ClientID && open.path == st.path {
+			return open.file
+		}
+	}
+	return nil
 }
 
 // updateOpen advances an open state for OPEN_CONFIRM or OPEN_DOWNGRADE.
@@ -498,6 +594,22 @@ func (sm *nfs4StateManager) updateOpen(id nfs4StateID) (nfs4StateID, nfs4Status)
 	st, status := sm.findCurrentLocked(nfs4OpenState, id)
 	if status != nfs4OK {
 		return nfs4StateID{}, status
+	}
+	return st.advance(), nfs4OK
+}
+
+// downgradeOpen is updateOpen for OPEN_DOWNGRADE. An open narrowed to no
+// longer write releases its descriptor.
+func (sm *nfs4StateManager) downgradeOpen(id nfs4StateID, shareAccess uint32) (nfs4StateID, nfs4Status) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	st, status := sm.findCurrentLocked(nfs4OpenState, id)
+	if status != nfs4OK {
+		return nfs4StateID{}, status
+	}
+	if shareAccess&nfs4ShareAccessWrite == 0 && st.file != nil {
+		st.file.close()
+		st.file = nil
 	}
 	return st.advance(), nfs4OK
 }
