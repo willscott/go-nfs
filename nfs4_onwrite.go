@@ -40,6 +40,16 @@ func nfs4OnWrite(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	// The open that wrote the file's descriptor keeps it, whatever the file's
 	// mode is now.
 	if held := c.w.Server.nfs4State().heldFile(req.StateID); held != nil {
+		// The descriptor writes to the file the stateid was opened for, so
+		// the current filehandle must name that file. Compare by fileid, not
+		// path, since the file may have been renamed while open.
+		fileid, err := nfs4FileID(current.fs, current.fullPath())
+		if err != nil {
+			return nfs4StatusFromErr(err)
+		}
+		if fileid != held.fileid {
+			return nfs4ErrBadStateID
+		}
 		n, err := held.writeAt(req.Data, int64(req.Offset))
 		if errors.Is(err, os.ErrClosed) {
 			// The open ended while this WRITE ran.

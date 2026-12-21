@@ -95,8 +95,12 @@ type nfs4State struct {
 // been made read-only. This is what lets a client create a file with mode
 // 0444 and write it afterwards, as git does for every object.
 type nfs4HeldFile struct {
-	mu     sync.RWMutex
-	file   billy.File
+	mu   sync.RWMutex
+	file billy.File
+	// fileid is the fileid of the file when it was opened. A WRITE checks
+	// the current filehandle against it, so a stateid only writes to the
+	// file it was opened for (RFC 7530 section 9.1.4).
+	fileid uint64
 	closed bool
 }
 
@@ -534,14 +538,14 @@ func (sm *nfs4StateManager) checkClient(clientID uint64) nfs4Status {
 
 // open records an OPEN of path by owner.
 func (sm *nfs4StateManager) open(owner nfs4Owner, path string) (nfs4StateID, nfs4Status) {
-	return sm.openFile(owner, path, nil)
+	return sm.openFile(owner, path, nil, 0)
 }
 
 // openFile is open for an OPEN for writing, which passes the file it opened.
 // The state keeps it until the state ends, and takes it whatever the status:
 // on failure it is closed. Owners that open a file again share one state,
-// which keeps the descriptor it already has.
-func (sm *nfs4StateManager) openFile(owner nfs4Owner, path string, file billy.File) (nfs4StateID, nfs4Status) {
+// which keeps the descriptor it already has. fileid identifies the file.
+func (sm *nfs4StateManager) openFile(owner nfs4Owner, path string, file billy.File, fileid uint64) (nfs4StateID, nfs4Status) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	if status := sm.checkClientLocked(owner.ClientID); status != nfs4OK {
@@ -554,7 +558,7 @@ func (sm *nfs4StateManager) openFile(owner nfs4Owner, path string, file billy.Fi
 	switch {
 	case file == nil:
 	case st.file == nil:
-		st.file = &nfs4HeldFile{file: file}
+		st.file = &nfs4HeldFile{file: file, fileid: fileid}
 	default:
 		_ = file.Close()
 	}

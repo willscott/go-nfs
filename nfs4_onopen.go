@@ -67,6 +67,16 @@ func closeIfHeld(f billy.File) {
 	}
 }
 
+// nfs4FileID is the fileid attribute of path: its inode where the file system
+// has one, so it survives a rename, and otherwise a hash of the path.
+func nfs4FileID(fs billy.Filesystem, path string) (uint64, error) {
+	info, err := fs.Lstat(path)
+	if err != nil {
+		return 0, err
+	}
+	return ToFileAttribute(info, path).Fileid, nil
+}
+
 func nfs4OnOpen(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 	var req nfs4OpenArgs
 	if status := nfs4Decode(args, &req); status != nfs4OK {
@@ -181,7 +191,15 @@ func nfs4OnOpen(c *nfs4Compound, args io.Reader, res io.Writer) nfs4Status {
 		closeIfHeld(held)
 		return status
 	}
-	id, status := sm.openFile(req.Owner, fullPath, held)
+	var fileid uint64
+	if held != nil {
+		var err error
+		if fileid, err = nfs4FileID(parent.fs, fullPath); err != nil {
+			closeIfHeld(held)
+			return nfs4StatusFromErr(err)
+		}
+	}
+	id, status := sm.openFile(req.Owner, fullPath, held, fileid)
 	if status != nfs4OK {
 		return status
 	}
