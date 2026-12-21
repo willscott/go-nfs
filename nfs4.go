@@ -51,13 +51,17 @@ const (
 	nfs4ErrIO                nfs4Status = 5
 	nfs4ErrAccess            nfs4Status = 13
 	nfs4ErrExist             nfs4Status = 17
+	nfs4ErrXDev              nfs4Status = 18
 	nfs4ErrNotDir            nfs4Status = 20
 	nfs4ErrIsDir             nfs4Status = 21
 	nfs4ErrInval             nfs4Status = 22
 	nfs4ErrFBig              nfs4Status = 27
 	nfs4ErrNoSpc             nfs4Status = 28
 	nfs4ErrROFS              nfs4Status = 30
+	nfs4ErrMlink             nfs4Status = 31
+	nfs4ErrNameTooLong       nfs4Status = 63
 	nfs4ErrNotEmpty          nfs4Status = 66
+	nfs4ErrDQuot             nfs4Status = 69
 	nfs4ErrStale             nfs4Status = 70
 	nfs4ErrBadHandle         nfs4Status = 10001
 	nfs4ErrBadCookie         nfs4Status = 10003
@@ -133,7 +137,7 @@ var nfs4OpHandlers = map[nfs4Op]nfs4OpHandler{
 	nfs4OpCreate:             nfs4OnCreate,
 	nfs4OpGetAttr:            nfs4OnGetAttr,
 	nfs4OpGetFH:              nfs4OnGetFH,
-	nfs4OpLink:               nfs4OnNotSupp,
+	nfs4OpLink:               nfs4OnLink,
 	nfs4OpLock:               nfs4OnLock,
 	nfs4OpLockT:              nfs4OnLockT,
 	nfs4OpLockU:              nfs4OnLockU,
@@ -285,10 +289,6 @@ func nfs4WriteCompound(w *response, status nfs4Status, tag []byte, results []nfs
 		out.Write(res.body)
 	}
 	return w.Write(out.Bytes())
-}
-
-func nfs4OnNotSupp(*nfs4Compound, io.Reader, io.Writer) nfs4Status {
-	return nfs4ErrNotSupp
 }
 
 func nfs4OnIllegal(*nfs4Compound, io.Reader, io.Writer) nfs4Status {
@@ -456,6 +456,8 @@ func nfs4StatusFromNFS3(status NFSStatus) nfs4Status {
 		return nfs4ErrAccess
 	case NFSStatusExist:
 		return nfs4ErrExist
+	case NFSStatusXDev:
+		return nfs4ErrXDev
 	case NFSStatusNotDir:
 		return nfs4ErrNotDir
 	case NFSStatusIsDir:
@@ -468,8 +470,14 @@ func nfs4StatusFromNFS3(status NFSStatus) nfs4Status {
 		return nfs4ErrNoSpc
 	case NFSStatusROFS:
 		return nfs4ErrROFS
+	case NFSStatusMlink:
+		return nfs4ErrMlink
+	case NFSStatusNameTooLong:
+		return nfs4ErrNameTooLong
 	case NFSStatusNotEmpty:
 		return nfs4ErrNotEmpty
+	case NFSStatusDQuot:
+		return nfs4ErrDQuot
 	case NFSStatusStale:
 		return nfs4ErrStale
 	case NFSStatusBadHandle:

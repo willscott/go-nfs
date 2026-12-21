@@ -208,7 +208,9 @@ func nfs4BuildAttrs(ctx context.Context, userHandle Handler, fh *nfs4FileHandle,
 			v = fh.changeID()
 		case nfs4AttrSize:
 			v = attr.Filesize
-		case nfs4AttrLinkSupport, nfs4AttrSymlinkSupport, nfs4AttrNamedAttr,
+		case nfs4AttrLinkSupport:
+			v = linkMax(userHandle, fh.fs) > 1
+		case nfs4AttrSymlinkSupport, nfs4AttrNamedAttr,
 			nfs4AttrCaseInsensitive, nfs4AttrHidden, nfs4AttrSystem:
 			v = false
 		case nfs4AttrFSID:
@@ -235,7 +237,7 @@ func nfs4BuildAttrs(ctx context.Context, userHandle Handler, fh *nfs4FileHandle,
 		case nfs4AttrMaxFileSize:
 			v = uint64(math.MaxInt64)
 		case nfs4AttrMaxLink:
-			v = uint32(1)
+			v = linkMax(userHandle, fh.fs)
 		case nfs4AttrMaxName:
 			v = uint32(255)
 		case nfs4AttrMaxRead:
