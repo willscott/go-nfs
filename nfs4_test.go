@@ -503,6 +503,17 @@ func TestNFSv4SupportedAttrsIncludeSettableTimes(t *testing.T) {
 	}
 }
 
+// A client sends the attributes a server says it supports when it creates a
+// file. macOS sends hidden, and the server cannot store it, so it must not be
+// advertised: CREATE and OPEN fail with NFS4ERR_ATTRNOTSUPP if it is.
+func TestNFSv4SupportedAttrsOmitFlagsItCannotSet(t *testing.T) {
+	for _, attr := range []nfs4Attr{nfs4AttrHidden, nfs4AttrSystem} {
+		if nfs4SupportedAttrs.has(attr) {
+			t.Errorf("attribute %d is advertised but cannot be set", attr)
+		}
+	}
+}
+
 // A client keeps using a file's handle after renaming it. The handle names
 // the old path, so RENAME must make it stale, sending the client to look the
 // new name up, rather than leave it answering NFS4ERR_NOENT.

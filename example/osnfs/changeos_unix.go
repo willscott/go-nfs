@@ -3,6 +3,9 @@
 package main
 
 import (
+	"os"
+	"strings"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -16,7 +19,12 @@ func (fs COS) Mkfifo(path string, mode uint32) error {
 }
 
 func (fs COS) Link(path string, link string) error {
-	return unix.Link(fs.Join(fs.Root(), path), link)
+	root, err := os.OpenRoot(fs.Root())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Link(strings.TrimPrefix(path, "/"), strings.TrimPrefix(link, "/"))
 }
 
 func (fs COS) Socket(path string) error {

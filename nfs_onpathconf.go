@@ -38,7 +38,7 @@ func onPathConf(ctx context.Context, w *response, userHandle Handler) error {
 	}
 
 	defaults := PathConf{
-		LinkMax:         1,
+		LinkMax:         linkMax(userHandle, fs),
 		NameMax:         PathNameMax,
 		NoTrunc:         1,
 		ChownRestricted: 0,
